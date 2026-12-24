@@ -66,15 +66,25 @@ jobs:
           . /tmp/range.env
           echo "shard $SHARD range $RS..$RE minutes=$MINUTES per_node=$PER_NODE"
 
-          (while true; do sleep 20; git add -A results 2>/dev/null; git commit -qm "auto shard-$SHARD $(date -u +%T)" 2>/dev/null; git pull -q --rebase 2>/dev/null; git push -q 2>/dev/null; done) &
+          commit_push() {
+            git add -A results 2>/dev/null || true
+            git commit -qm "$1" 2>/dev/null || true
+            for i in 1 2 3 4 5; do
+              if git pull -q --rebase --autostash 2>/dev/null && git push -q 2>/dev/null; then
+                return 0
+              fi
+              sleep 2
+            done
+            return 0
+          }
+
+          (while true; do sleep 20; commit_push "auto shard-$SHARD $(date -u +%T)"; done) &
           COMMITTER=$!
 
           timeout $((MINUTES*60)) python3 rot_scan.py $RS $RE --per-node $PER_NODE --out results/shard_$SHARD.jsonl || true
           kill $COMMITTER 2>/dev/null || true
+          wait $COMMITTER 2>/dev/null || true
 
-          git add -A results
-          git commit -qm "shard-$SHARD done range $RS..$RE" 2>/dev/null || true
-          git pull -q --rebase 2>/dev/null || true
-          git push -q 2>/dev/null || true
+          commit_push "shard-$SHARD done range $RS..$RE"
           ls -la results || true
-          head -3 results/shard_$SHARD.jsonl 2>/dev/null || true
+          tail -2 results/shard_$SHARD.jsonl 2>/dev/null || true
