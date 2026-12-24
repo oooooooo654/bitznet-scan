@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""节点轮换扫描：Cloudflare 单 IP 约 40 次就 429，所以每 30 次换一个 mihomo 节点。
+"""节点轮换扫描：Cloudflare 单 IP 约 40 次就 429，所以每 per-node 次换一个 mihomo 节点。
+   多线程（--threads）并发跑一批，提高吞吐。
 
 用法:
-  python3 rot_scan.py 10000 1000000 --per-node 30 --ctrl http://127.0.0.1:19090 \
+  python3 rot_scan.py 10000 1000000 --per-node 30 --threads 4 --ctrl http://127.0.0.1:19090 \
       --proxy http://127.0.0.1:17990 --out results/rot.jsonl
 
 依赖: 一个跑着多节点池的 mihomo（mixed-port 17990 / external-controller 19090，节点选择组=节点选择）。
@@ -12,6 +13,7 @@ import json
 import os
 import random
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 import urllib3
@@ -36,6 +38,7 @@ def main():
     ap.add_argument('start', type=int)
     ap.add_argument('end', type=int)
     ap.add_argument('--per-node', type=int, default=30)
+    ap.add_argument('--threads', type=int, default=4)
     ap.add_argument('--ctrl', default='http://127.0.0.1:19090')
     ap.add_argument('--proxy', default='http://127.0.0.1:17990')
     ap.add_argument('--out', default='results/rot.jsonl')
@@ -59,16 +62,20 @@ def main():
     hits = 0
     while i < args.end:
         name = nodes[ni % len(nodes)]
-        switch(args.ctrl, name)
+        try:
+            switch(args.ctrl, name)
+        except Exception:
+            pass
         time.sleep(1.0)
-        for k in range(min(args.per_node, args.end - i)):
-            x = harvest.one(i, 'https://sec.webitz.net', args.proxy, harvest.PATH_ENC)
-            if x and 'uuid' in x:
-                f.write(json.dumps(x) + '\n')
-                f.flush()
-                hits += 1
-                print('HIT', x, flush=True)
-            i += 1
+        batch = list(range(i, min(i + args.per_node, args.end)))
+        with ThreadPoolExecutor(max_workers=args.threads) as ex:
+            for x in ex.map(lambda k: harvest.one(k, 'https://sec.webitz.net', args.proxy, harvest.PATH_ENC), batch):
+                if x and 'uuid' in x:
+                    f.write(json.dumps(x) + '\n')
+                    f.flush()
+                    hits += 1
+                    print('HIT', x, flush=True)
+        i += len(batch)
         open(prog, 'w').write(str(i))
         ni += 1
         print('[%s] %d/%d hits=%d node=%s' % (time.strftime('%H:%M:%S'), i, args.end, hits, name[:40]), flush=True)
