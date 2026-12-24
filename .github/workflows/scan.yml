@@ -1,0 +1,80 @@
+name: bitznet-scan
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: 'scan minutes per shard'
+        default: '3'
+      shards:
+        description: 'shard count'
+        default: '5'
+      start:
+        description: 'start integer'
+        default: '10000'
+      end:
+        description: 'end integer'
+        default: '1000000'
+      per_node:
+        description: 'requests per mihomo node before rotating'
+        default: '30'
+
+permissions:
+  contents: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install deps
+        run: python3 -m pip install --quiet requests
+
+      - name: start mihomo
+        run: |
+          curl -sL -o mihomo.gz https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-amd64-v1.19.34.gz
+          gunzip -f mihomo.gz
+          chmod +x mihomo
+          mkdir -p mihomo_dir
+          ./mihomo -d mihomo_dir -f mihomo_cfg.yaml > mihomo.log 2>&1 &
+          sleep 5
+          curl -s -m 5 http://127.0.0.1:19090/version || (tail -30 mihomo.log; exit 1)
+
+      - name: scan shard
+        env:
+          SHARD: ${{ matrix.shard }}
+          MINUTES: ${{ inputs.minutes }}
+          SHARDS: ${{ inputs.shards }}
+          START: ${{ inputs.start }}
+          END: ${{ inputs.end }}
+          PER_NODE: ${{ inputs.per_node }}
+        run: |
+          git config user.email "actions@github.com"
+          git config user.name "github-actions"
+          python3 - <<'PY' > /tmp/range.env
+          import os
+          s=int(os.environ['START']); e=int(os.environ['END']); n=int(os.environ['SHARDS']); k=int(os.environ['SHARD'])
+          per=(e-s+n-1)//n
+          print('RS=%d' % (s+k*per)); print('RE=%d' % min(e, s+(k+1)*per))
+          PY
+          . /tmp/range.env
+          echo "shard $SHARD range $RS..$RE minutes=$MINUTES per_node=$PER_NODE"
+
+          (while true; do sleep 20; git add -A results 2>/dev/null; git commit -qm "auto shard-$SHARD $(date -u +%T)" 2>/dev/null; git pull -q --rebase 2>/dev/null; git push -q 2>/dev/null; done) &
+          COMMITTER=$!
+
+          timeout $((MINUTES*60)) python3 rot_scan.py $RS $RE --per-node $PER_NODE --out results/shard_$SHARD.jsonl || true
+          kill $COMMITTER 2>/dev/null || true
+
+          git add -A results
+          git commit -qm "shard-$SHARD done range $RS..$RE" 2>/dev/null || true
+          git pull -q --rebase 2>/dev/null || true
+          git push -q 2>/dev/null || true
+          ls -la results || true
+          head -3 results/shard_$SHARD.jsonl 2>/dev/null || true
